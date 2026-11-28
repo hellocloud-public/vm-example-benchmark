@@ -6,10 +6,10 @@ Python 3 の標準ライブラリだけを使うので、VM 側には何もイ�
 だけなので、手元の回線やマシンの性能は結果に影響しません。
 
   測るもの (VM 自身)
-    マシン       CPU の種類とコア数、メモリ、仮想化の種類、OS、起動にかかった時間
-    CPU          1 コアの速さ、全コアを使ったときの速さ、その間の steal (他の VM に取られた時間)
-    メモリ       メモリコピーの速度
-    ディスク     連続書き込み / 連続読み出しの速度、4K ランダム読み書きの IOPS と遅延
+    マシン       CPU の種類とコア数、メモリ、コンテナの割り当て、仮想化の種類、OS、起動にかかった時間
+    CPU          1 コアの速さ、全コアを使ったときの速さ (SHA-256 と zlib)、その間の steal (他の VM に取られた時間)
+    メモリ       メモリの帯域 (コピーと書き込み)。1 スレッドと全コア
+    ディスク     連続読み書きの帯域 (1 本と 8 並列)、4K ランダム読み書きの IOPS と遅延
 
   測るもの (VM → インターネット)
     レイテンシ         主要なホストへの DNS / TCP / TLS / 最初の 1 バイトまでの時間
@@ -23,6 +23,7 @@ Python 3 の標準ライブラリだけを使うので、VM 側には何もイ�
 """
 
 import argparse
+import ctypes
 import hashlib
 import json
 import math
@@ -40,6 +41,7 @@ import sys
 import threading
 import time
 import urllib.request
+import zlib
 
 USER_AGENT = "vm-benchmark-example"
 
@@ -60,9 +62,12 @@ TRACE_URL = "https://speed.cloudflare.com/cdn-cgi/trace"  # 通信の出口に�
 
 MB = 1024 * 1024
 BLOCK = 4096  # ランダム読み書きの 1 回のサイズ
-CPU_SECONDS = 3  # 全コアを使う計測の長さ
+CPU_SECONDS = 3  # 全コアを使う計測 1 つの長さ
+MEMORY_SECONDS = 3  # 全コアを使うメモリの計測 1 つの長さ
 IO_SECONDS = 3  # ランダム読み書きの計測 1 つの長さ
 IO_PARALLEL = 16  # ランダム読み書きを並列に行うときのスレッド数
+SEQUENTIAL_SECONDS = 5  # 連続読み書き (O_DIRECT) の計測 1 つの長さ
+SEQUENTIAL_PARALLEL = 8  # 連続読み書きを並列に行うときのスレッド数
 
 
 def attempt(measure, *args) -> dict:
@@ -101,14 +106,56 @@ def run(*command: str) -> str:
         return ""
 
 
+def read_text(*paths: str) -> str:
+    """paths のうち最初に読めたファイルの中身を返す。どれも読めなければ空文字列。"""
+    for path in paths:
+        try:
+            with open(path) as file:
+                return file.read().strip()
+        except OSError:
+            pass
+    return ""
+
+
+def cgroup_limits(memory_total: int) -> dict:
+    """コンテナに割り当てられた CPU (コア数ぶん) とメモリ (バイト) の上限。上限がなければ None。
+
+    コンテナの中では os.cpu_count() や /proc/meminfo がホスト全体の値を返すので、cgroup を見る。
+    cgroup v2 と v1 の両方に対応する。
+    """
+    cpu = None
+    quota = read_text("/sys/fs/cgroup/cpu.max").split()  # v2: "1700000 100000" か "max 100000"
+    if len(quota) == 2 and quota[0] != "max":
+        cpu = int(quota[0]) / int(quota[1])
+    else:  # v1
+        v1_quota = read_text("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+        v1_period = read_text("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+        if v1_quota.isdigit() and v1_period.isdigit() and int(v1_period) > 0:
+            cpu = int(v1_quota) / int(v1_period)
+
+    memory = None
+    limit = read_text("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    if limit.isdigit() and int(limit) < memory_total:  # 上限なしは "max" (v2) か、とても大きな数 (v1)
+        memory = int(limit)
+    return {"cpu": cpu, "memory": memory}
+
+
 def measure_machine() -> dict:
-    """CPU、メモリ、仮想化の種類、OS、起動にかかった時間を調べる (Linux 用)。"""
+    """CPU、メモリ、コンテナの割り当て、仮想化の種類、OS、起動にかかった時間を調べる (Linux 用)。"""
     # 例: Startup finished in 2.1s (kernel) + 9.8s (userspace) = 12.0s
     boot = re.search(r"Startup finished in (.+?) = (\S+)", run("systemd-analyze", "time"))
+    memory_total = int(read_field("/proc/meminfo", "MemTotal").split()[0]) * 1024
+    limits = cgroup_limits(memory_total)
+    usable = len(os.sched_getaffinity(0))
+    if limits["cpu"]:
+        usable = max(1, min(usable, math.ceil(limits["cpu"])))
     return {
         "cpu_model": read_field("/proc/cpuinfo", "model name"),
         "cpu_count": os.cpu_count(),
-        "memory_gb": int(read_field("/proc/meminfo", "MemTotal").split()[0]) / 1024 / 1024,
+        "cpu_limit": limits["cpu"],
+        "usable_cpu_count": usable,  # 実際に使えるコア数。全コアの計測はこの数のスレッドで行う
+        "memory_gb": memory_total / 1024**3,
+        "memory_limit_gb": limits["memory"] / 1024**3 if limits["memory"] else None,
         "virtualization": run("systemd-detect-virt") or "unknown",
         "os": read_field("/etc/os-release", "PRETTY_NAME"),
         "kernel": platform.release(),
@@ -127,61 +174,99 @@ def cpu_times() -> tuple:
     return sum(fields[:8]), fields[7]
 
 
-def measure_cpu(data: bytes) -> dict:
-    """1 コアの速さと、全コアを同時に使ったときの速さを測る。"""
-    megabytes = len(data) // MB
+def run_threads(work, threads: int, seconds: float) -> tuple:
+    """work(index) を threads 本のスレッドで seconds 秒くり返す。(回数の合計, かかった秒数) を返す。
 
-    # 1 コア: Python の単純なループと、SHA-256 の計算
-    started = time.perf_counter()
-    sum(i * i for i in range(10_000_000))
-    loop_seconds = time.perf_counter() - started
-
-    started = time.perf_counter()
-    for _ in range(4):
-        hashlib.sha256(data).digest()
-    single = megabytes * 4 / (time.perf_counter() - started)
-
-    # 全コア: コア数ぶんのスレッドで SHA-256 を計算し続ける (hashlib は GIL を放すので並列に走る)
-    threads = os.cpu_count() or 1
+    work は GIL を放す処理 (hashlib、zlib、ctypes、ファイルの読み書き) なので、スレッドでも並列に走る。
+    """
     rounds = [0] * threads
-    deadline = time.perf_counter() + CPU_SECONDS
+    deadline = time.perf_counter() + seconds
 
     def worker(index: int) -> None:
         while time.perf_counter() < deadline:
-            hashlib.sha256(data).digest()
+            work(index)
             rounds[index] += 1
 
-    total_before, steal_before = cpu_times()
     started = time.perf_counter()
     pool = [threading.Thread(target=worker, args=(index,)) for index in range(threads)]
     for thread in pool:
         thread.start()
     for thread in pool:
         thread.join()
-    multi = sum(rounds) * megabytes / (time.perf_counter() - started)
-    total_after, steal_after = cpu_times()
+    return sum(rounds), time.perf_counter() - started
 
-    return {
-        "python_loop_seconds": loop_seconds,
-        "sha256_mb_per_second": single,
-        "sha256_all_cores_mb_per_second": multi,
-        "threads": threads,
-        "scaling": multi / single,  # 1 コアの何倍か。コア数に近いほどよい
-        "steal_percent": (steal_after - steal_before) / max(1, total_after - total_before) * 100,
+
+def measure_cpu(data: bytes, threads: int) -> dict:
+    """1 コアの速さと、全コア (threads 本) を同時に使ったときの速さを測る。"""
+    megabytes = len(data) // MB
+
+    # 1 コア: Python の単純なループ
+    started = time.perf_counter()
+    sum(i * i for i in range(10_000_000))
+    loop_seconds = time.perf_counter() - started
+
+    # SHA-256 は CPU の専用命令で決まる。zlib は分岐とメモリ参照が多く、ふつうの処理に近い
+    words = [os.urandom(random.Random(i).randrange(3, 12)) for i in range(4096)]
+    text = b" ".join(random.Random(0).choices(words, k=8 * MB // 8))[: 8 * MB]  # 圧縮できる 8 MB
+    workloads = {
+        "sha256": (lambda _: hashlib.sha256(data).digest(), megabytes),
+        "zlib": (lambda _: zlib.compress(text, 6), len(text) // MB),
     }
 
+    result = {"python_loop_seconds": loop_seconds, "threads": threads}
+    total_before, steal_before = cpu_times()
+    for name, (work, size) in workloads.items():
+        rounds, seconds = run_threads(work, 1, CPU_SECONDS)
+        single = rounds * size / seconds
+        rounds, seconds = run_threads(work, threads, CPU_SECONDS)
+        multi = rounds * size / seconds
+        result[f"{name}_mb_per_second"] = single
+        result[f"{name}_all_cores_mb_per_second"] = multi
+        result[f"{name}_scaling"] = multi / single  # 1 コアの何倍か。コア数に近いほどよい
+    total_after, steal_after = cpu_times()
+    result["scaling"] = result["sha256_scaling"]
+    result["steal_percent"] = (steal_after - steal_before) / max(1, total_after - total_before) * 100
+    return result
 
-def measure_memory(megabytes: int = 256) -> dict:
-    """メモリコピーの速度を測る。3 回のうち最も速かった値を返す。"""
-    source = bytearray(os.urandom(MB) * megabytes)
-    target = bytearray(len(source))  # 先に確保して触っておき、ページの割り当てを計測に含めない
-    target[:] = source
-    best = math.inf
-    for _ in range(3):
-        started = time.perf_counter()
-        target[:] = source
-        best = min(best, time.perf_counter() - started)
-    return {"copy_mb_per_second": megabytes / best}
+
+def measure_memory(threads: int, limit_gb: float = None) -> dict:
+    """メモリの帯域を測る。コピー (memmove) と書き込み (memset) を、1 スレッドと全コアで行う。
+
+    値は 1 秒あたりに処理したバッファの大きさ。コピーは読みと書きの両方が起きるので、
+    メモリを流れるデータはこの 2 倍になる。
+    """
+    available = int(read_field("/proc/meminfo", "MemAvailable").split()[0]) // 1024  # MB
+    if limit_gb:
+        available = min(available, int(limit_gb * 1024))
+    # スレッドごとにコピー元とコピー先を持つ。CPU のキャッシュに収まらない大きさにし、空きメモリの 1/4 までに抑える
+    megabytes = max(16, min(256, available // 4 // (threads * 2)))
+    size = megabytes * MB
+
+    sources = [bytearray(os.urandom(MB) * megabytes) for _ in range(threads)]
+    targets = [bytearray(size) for _ in range(threads)]
+    address = lambda buffer: ctypes.addressof((ctypes.c_char * size).from_buffer(buffer))
+    source_at = [address(buffer) for buffer in sources]
+    target_at = [address(buffer) for buffer in targets]
+    for index in range(threads):  # 先に触っておき、ページの割り当てを計測に含めない
+        ctypes.memset(target_at[index], 0, size)
+
+    def copy(index: int) -> None:
+        ctypes.memmove(target_at[index], source_at[index], size)
+
+    def fill(index: int) -> None:
+        ctypes.memset(target_at[index], index & 0xFF, size)
+
+    result = {"megabytes_per_thread": megabytes, "threads": threads}
+    for name, work in (("copy", copy), ("fill", fill)):
+        best = math.inf
+        for _ in range(5):  # 1 スレッドは 5 回のうち最も速かった値
+            started = time.perf_counter()
+            work(0)
+            best = min(best, time.perf_counter() - started)
+        rounds, seconds = run_threads(work, threads, MEMORY_SECONDS)
+        result[f"{name}_mb_per_second"] = megabytes / best
+        result[f"{name}_all_cores_mb_per_second"] = rounds * megabytes / seconds
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -253,9 +338,53 @@ def random_io(path: str, write: bool, parallel: int) -> dict:
     }
 
 
+def sequential_io(path: str, write: bool, parallel: int) -> dict:
+    """path のファイルに対して、1 MB ずつの連続読み書きを SEQUENTIAL_SECONDS 秒続ける。
+
+    ページキャッシュを通さない (O_DIRECT) ので、ディスクそのものの帯域が出る。
+    並列のときは、ファイルを parallel 個の区間に分け、スレッドごとに自分の区間を先頭から順に読み書きする。
+    """
+    fd = os.open(path, os.O_DIRECT | (os.O_WRONLY if write else os.O_RDONLY))
+    region = os.fstat(fd).st_size // parallel // MB * MB
+    counts = [0] * parallel
+    errors = []
+    deadline = time.perf_counter() + SEQUENTIAL_SECONDS
+
+    def worker(index: int) -> None:
+        buffer = mmap.mmap(-1, MB)  # O_DIRECT にはアラインされたバッファが必要
+        buffer.write(os.urandom(MB))
+        position = 0
+        try:
+            while time.perf_counter() < deadline:
+                offset = index * region + position
+                if write:
+                    os.pwrite(fd, buffer, offset)
+                else:
+                    os.preadv(fd, [buffer], offset)
+                counts[index] += 1
+                position = (position + MB) % region
+        except OSError as error:
+            errors.append(error)
+
+    started = time.perf_counter()
+    pool = [threading.Thread(target=worker, args=(index,)) for index in range(parallel)]
+    for thread in pool:
+        thread.start()
+    for thread in pool:
+        thread.join()
+    if write:
+        os.fsync(fd)  # ディスクに届くまでを時間に含める
+    elapsed = time.perf_counter() - started
+    os.close(fd)
+    if errors:
+        raise errors[0]
+    return {"mb_per_second": sum(counts) / elapsed, "megabytes": sum(counts)}
+
+
 def measure_disk(directory: str, megabytes: int, data: bytes) -> dict:
     """directory にファイルを作り、連続読み書きと 4K ランダム読み書きを測る。"""
     megabytes = max(len(data) // MB, megabytes // (len(data) // MB) * (len(data) // MB))
+    megabytes = max(megabytes, SEQUENTIAL_PARALLEL * 16)  # 並列の連続読み書きで区間を分けられる大きさにする
     size = megabytes * MB
     result = {"directory": os.path.realpath(directory), "megabytes": megabytes}
     result.update(filesystem_of(directory))
@@ -265,7 +394,7 @@ def measure_disk(directory: str, megabytes: int, data: bytes) -> dict:
 
     path = os.path.join(directory, f"benchmark-{os.getpid()}.tmp")
     try:
-        # 連続書き込み: 普通に書き込み、ディスクに届くまで (fsync) を測る
+        # 連続書き込み: 普通に (ページキャッシュを通して) 書き込み、ディスクに届くまで (fsync) を測る
         started = time.perf_counter()
         with open(path, "wb") as file:
             for _ in range(size // len(data)):
@@ -274,23 +403,10 @@ def measure_disk(directory: str, megabytes: int, data: bytes) -> dict:
             os.fsync(file.fileno())
         result["sequential_write_mb_per_second"] = megabytes / (time.perf_counter() - started)
 
-        def sequential_read() -> dict:
-            # 連続読み出し: いま書いた内容がメモリに残っているので、O_DIRECT でディスクから読み直す
-            buffer = mmap.mmap(-1, MB)
-            fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
-            try:
-                started = time.perf_counter()
-                received = 0
-                while received < size:
-                    count = os.preadv(fd, [buffer], received)
-                    if count <= 0:
-                        break
-                    received += count
-                return {"mb_per_second": received / MB / (time.perf_counter() - started)}
-            finally:
-                os.close(fd)
-
-        result["sequential_read"] = attempt(sequential_read)
+        result["sequential_read_direct"] = attempt(sequential_io, path, False, 1)
+        result["sequential_read_direct_parallel"] = attempt(sequential_io, path, False, SEQUENTIAL_PARALLEL)
+        result["sequential_write_direct"] = attempt(sequential_io, path, True, 1)
+        result["sequential_write_direct_parallel"] = attempt(sequential_io, path, True, SEQUENTIAL_PARALLEL)
         result["random_read"] = attempt(random_io, path, False, 1)
         result["random_read_parallel"] = attempt(random_io, path, False, IO_PARALLEL)
         result["random_write"] = attempt(random_io, path, True, 1)
@@ -368,6 +484,13 @@ def show_speed(say, label: str, result: dict) -> None:
     )
 
 
+def show_throughput(say, label: str, result: dict) -> None:
+    if "error" in result:
+        say(f"  {label}: 失敗 ({result['error']})")
+    else:
+        say(f"  {label}: {result['mb_per_second']:.0f} MB/s")
+
+
 def show_random_io(say, label: str, result: dict) -> None:
     if "error" in result:
         say(f"  {label}: 失敗 ({result['error']})")
@@ -394,20 +517,37 @@ def main() -> None:
     say("== マシン ==")
     say(f"  CPU: {machine['cpu_model'] or 'unknown'} ({machine['cpu_count']} コア)")
     say(f"  メモリ: {machine['memory_gb']:.1f} GB")
+    if machine["cpu_limit"] or machine["memory_limit_gb"]:
+        cpu_limit = f"CPU {machine['cpu_limit']:g} コアぶん" if machine["cpu_limit"] else "CPU 上限なし"
+        memory_limit = f"メモリ {machine['memory_limit_gb']:.1f} GB" if machine["memory_limit_gb"] else "メモリ 上限なし"
+        say(f"  コンテナの割り当て: {cpu_limit}、{memory_limit} (上の CPU とメモリはホスト全体の値)")
     say(f"  仮想化: {machine['virtualization']}")
     say(f"  OS: {machine['os']} (kernel {machine['kernel']}、Python {machine['python']})")
     if machine["boot"]:
         say(f"  起動にかかった時間: {machine['boot']['total']} ({machine['boot']['detail']})")
 
-    cpu = results["cpu"] = measure_cpu(data)
-    memory = results["memory"] = measure_memory()
-    say("\n== CPU とメモリ ==")
-    say(f"  1 コア: Python のループ 1000 万回 {cpu['python_loop_seconds']:.2f} 秒、SHA-256 {cpu['sha256_mb_per_second']:.0f} MB/s")
-    say(
-        f"  全コア ({cpu['threads']} スレッド): SHA-256 {cpu['sha256_all_cores_mb_per_second']:.0f} MB/s"
-        f" (1 コアの {cpu['scaling']:.1f} 倍)、steal {cpu['steal_percent']:.1f}%"
-    )
-    say(f"  メモリコピー: {memory['copy_mb_per_second']:.0f} MB/s")
+    threads = machine["usable_cpu_count"]
+    cpu = results["cpu"] = measure_cpu(data, threads)
+    say("\n== CPU ==")
+    say(f"  1 コア: Python のループ 1000 万回 {cpu['python_loop_seconds']:.2f} 秒")
+    for name, label in (("sha256", "SHA-256"), ("zlib", "zlib 圧縮")):
+        say(
+            f"  {label}: 1 コア {cpu[name + '_mb_per_second']:.0f} MB/s、"
+            f"全コア ({threads} スレッド) {cpu[name + '_all_cores_mb_per_second']:.0f} MB/s"
+            f" (1 コアの {cpu[name + '_scaling']:.1f} 倍)"
+        )
+    say(f"  steal: {cpu['steal_percent']:.1f}%")
+
+    memory = results["memory"] = attempt(measure_memory, threads, machine["memory_limit_gb"])
+    say("\n== メモリ ==")
+    if "error" in memory:
+        say(f"  失敗 ({memory['error']})")
+    else:
+        for name, label in (("copy", "コピー"), ("fill", "書き込み")):
+            say(
+                f"  {label}: 1 スレッド {memory[name + '_mb_per_second']:.0f} MB/s、"
+                f"全コア ({threads} スレッド) {memory[name + '_all_cores_mb_per_second']:.0f} MB/s"
+            )
 
     if args.disk_mb > 0:
         disk = results["disk"] = attempt(measure_disk, args.dir, args.disk_mb, data)
@@ -416,11 +556,11 @@ def main() -> None:
             say(f"  失敗 ({disk['error']})")
         else:
             say(f"  場所: {disk['directory']} ({disk['type']}、{disk['device']}、{disk['megabytes']} MB のファイルで計測)")
-            say(f"  連続書き込み (fsync まで): {disk['sequential_write_mb_per_second']:.0f} MB/s")
-            if "error" in disk["sequential_read"]:
-                say(f"  連続読み出し: 失敗 ({disk['sequential_read']['error']})")
-            else:
-                say(f"  連続読み出し (キャッシュを通さない): {disk['sequential_read']['mb_per_second']:.0f} MB/s")
+            say(f"  連続書き込み (キャッシュ経由、fsync まで): {disk['sequential_write_mb_per_second']:.0f} MB/s")
+            show_throughput(say, "連続読み出し (O_DIRECT、1 本)", disk["sequential_read_direct"])
+            show_throughput(say, f"連続読み出し (O_DIRECT、{SEQUENTIAL_PARALLEL} 並列)", disk["sequential_read_direct_parallel"])
+            show_throughput(say, "連続書き込み (O_DIRECT、1 本)", disk["sequential_write_direct"])
+            show_throughput(say, f"連続書き込み (O_DIRECT、{SEQUENTIAL_PARALLEL} 並列)", disk["sequential_write_direct_parallel"])
             show_random_io(say, "4K ランダム読み出し (1 つずつ)", disk["random_read"])
             show_random_io(say, f"4K ランダム読み出し ({IO_PARALLEL} 並列)", disk["random_read_parallel"])
             show_random_io(say, "4K ランダム書き込み (1 つずつ、毎回 sync)", disk["random_write"])
