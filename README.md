@@ -1,6 +1,6 @@
 # VM のベンチマークサンプル
 
-VM (リモートのサーバー) の性能を測るサンプルです。コードは `bench.py` だけで、GPU は使いません。
+VM (リモートのサーバー) の性能を測るサンプルです。基本の計測は `bench.py` だけで行い、GPU は使いません。転送速度を詳しく測る `net_bench.py` と、GPU を測る `gpu_bench.py` は[下](#転送速度と-gpu-を詳しく測る)で説明します。
 
 [HelloCloud](https://hello.ai/cloud/) の VM 向けですが、Python 3 が入っている Linux ならどこでも動きます。標準ライブラリだけを使うので、VM 側には何もインストールしません。
 
@@ -97,6 +97,28 @@ HelloCloud の VM (2 コア、メモリ 4 GB、東京) で実行した例です�
   アップロード Cloudflare: 636 Mbps (75.8 MB/s、25 MB を 0.33 秒)
 ```
 
+## 転送速度と GPU を詳しく測る
+
+`bench.py` の転送速度は接続 1 本、1 回だけの計測です。回線の太さを比べたいときは `net_bench.py` を使います。PyTorch、Hugging Face、PyPI からのダウンロードを接続 1 本と 8 本で 8 秒ずつ、Cloudflare へのアップロードを 1 本 (100 MB) と 8 本 (50 MB ずつ) で測り、全体を 3 回繰り返します (4 分ほど)。こちらも標準ライブラリだけで動きます。
+
+```bash
+ssh ubuntu@<VM> python3 - < net_bench.py > net.json
+```
+
+GPU は `gpu_bench.py` で測ります。torch と torchvision が必要なので、VM に入っていなければ先に入れてください。GPU の種類やドライバなどのメタ情報と、行列積、ResNet-50、Transformer、メモリコピーの速度を、GPU 1 枚ずつ順に測ります (1 枚あたり 1 分半ほど)。
+
+```bash
+ssh ubuntu@<VM> <torch の入った python> - < gpu_bench.py > gpu.json
+```
+
+## 結果を保存する
+
+`save_result.py` は、上の 3 つの JSON を 1 つにまとめて `results/yyyy-mm-dd-hh-mm-<名前>.json` に保存します。`results/` は `.gitignore` に入っています。JSON の形式は [`benchmark-result.schema.json`](benchmark-result.schema.json) にあります。
+
+```bash
+python3 save_result.py my-vm --bench bench.json --net net.json --gpu gpu.json --note "東京、GPU 2 枚"
+```
+
 ## 結果を読むときの注意
 
 - 起動にかかった時間は `systemd-analyze` の値で、OS が起動を始めてから終えるまでの時間です。VM の作成を頼んでから ssh でつながるまでの時間は含みません。
@@ -105,4 +127,6 @@ HelloCloud の VM (2 コア、メモリ 4 GB、東京) で実行した例です�
 - 連続書き込みは、ホスト側が fsync をどう扱うかで大きく変わります。連続読み出しとランダム読み書きは、OS のキャッシュを通さず (O_DIRECT) に測っています。ランダム書き込みは 1 回ごとにディスクに届くまで待つ (O_DSYNC) ので、データベースのコミットに近い条件です。
 - ランダム読み書きは Python のスレッドで行っています。とても速いディスクでは、16 並列の IOPS は Python の処理速度で頭打ちになり、ディスクの上限より低く出ます。上限を正確に知りたいときは fio を使ってください。
 - ダウンロードとアップロードは接続 1 本、1 回だけの計測です。値は実行のたびにかなり変わるので、比べるときは何度か実行してください。
+- 8 本の接続で数 Gbps を超えると、`net_bench.py` は Python の処理速度で頭打ちになり、回線の上限より低く出ることがあります。
+- コンテナ (Docker など) の中では、コア数とメモリはホスト全体の値が出ます。全コアの計測は、割り当てより多いスレッドで動くので VM の値とは比べられません。
 - 計測先のホストと URL は `bench.py` の先頭にあります。自分が使うリージョンやサービスに書き換えて使えます。
