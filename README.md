@@ -113,7 +113,9 @@ ssh ubuntu@<VM> <torch の入った python> - < gpu_bench.py > gpu.json
 
 ## 結果を保存する
 
-`save_result.py` は、上の 3 つの JSON を 1 つにまとめて `results/yyyy-mm-dd-hh-mm-<名前>.json` に保存します。`results/` は `.gitignore` に入っています。JSON の形式は [`benchmark-result.schema.json`](benchmark-result.schema.json) にあります。
+`save_result.py` は、上の 3 つの JSON を 1 つにまとめて `results/v1/yyyy-mm-dd-hh-mm-<名前>.json` に保存します。`results/` は `.gitignore` に入っています。
+
+JSON の形式は [`benchmark-result-schema/v1.json`](benchmark-result-schema/v1.json) にあります。スキーマはバージョンごとにファイルを分けていて、結果も同じバージョンのディレクトリ (`results/v1/`) に入ります。形式を変えるときは `v2.json` を足し、`v1.json` は残します。
 
 ```bash
 python3 save_result.py my-vm --bench bench.json --net net.json --gpu gpu.json --note "東京、GPU 2 枚"

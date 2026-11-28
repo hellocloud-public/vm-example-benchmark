@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ベンチマーク結果",
-  "description": "save_result.py が results/yyyy-mm-dd-hh-mm-<名前>.json に保存する JSON の形式。",
+  "title": "ベンチマーク結果 v1",
+  "description": "save_result.py が results/v1/yyyy-mm-dd-hh-mm-<名前>.json に保存する JSON の形式。",
   "type": "object",
   "required": ["schema_version", "name", "saved_at", "notes"],
   "additionalProperties": false,

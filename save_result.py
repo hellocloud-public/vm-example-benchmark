@@ -1,7 +1,8 @@
 """計測結果の JSON を 1 つにまとめて results/ に保存する (手元で実行する。標準ライブラリのみ)。
 
-ファイル名は results/yyyy-mm-dd-hh-mm-<名前>.json (保存した時刻、手元のタイムゾーン)。
-中身の形式は benchmark-result.schema.json にあります。results/ は .gitignore に入っています。
+保存先は results/v<スキーマのバージョン>/yyyy-mm-dd-hh-mm-<名前>.json (保存した時刻、手元のタイムゾーン)。
+中身の形式は benchmark-result-schema/v<スキーマのバージョン>.json にあります。results/ は .gitignore に入っています。
+形式を変えるときは SCHEMA_VERSION を上げ、新しいスキーマを benchmark-result-schema/ に足します (古いものは残す)。
 
 使い方:
   python3 save_result.py <名前> --bench bench.json --net net.json --gpu gpu.json --note "メモ"
@@ -28,7 +29,7 @@ def main() -> None:
     parser.add_argument("--net", help="net_bench.py の出力")
     parser.add_argument("--gpu", help="gpu_bench.py の出力")
     parser.add_argument("--note", action="append", default=[], help="結果に残すメモ (何度でも指定できる)")
-    parser.add_argument("--dir", default="results", help="保存先のディレクトリ")
+    parser.add_argument("--dir", default="results", help="保存先のディレクトリ (この下に v<スキーマのバージョン>/ を作る)")
     args = parser.parse_args()
 
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", args.name):
@@ -46,8 +47,9 @@ def main() -> None:
         if path:
             result[key] = load(path)
 
-    os.makedirs(args.dir, exist_ok=True)
-    path = os.path.join(args.dir, f"{time.strftime('%Y-%m-%d-%H-%M')}-{args.name}.json")
+    directory = os.path.join(args.dir, f"v{SCHEMA_VERSION}")
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f"{time.strftime('%Y-%m-%d-%H-%M')}-{args.name}.json")
     with open(path, "w") as file:
         json.dump(result, file, ensure_ascii=False, indent=2)
         file.write("\n")
