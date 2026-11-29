@@ -1,0 +1,859 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ベンチマーク結果 v1",
+  "description": "save_result.py が results/v1/yyyy-mm-dd-hh-mm-<名前>.json に保存する JSON の形式。",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "name",
+    "saved_at",
+    "notes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "計測対象の名前。ファイル名の末尾と同じ"
+    },
+    "saved_at": {
+      "type": "string",
+      "description": "保存した時刻 (手元のタイムゾーン)。例: 2026-11-28T22:30:00+0900"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "計測の条件など、数値を読むときに必要なメモ"
+    },
+    "bench": {
+      "$ref": "#/$defs/bench"
+    },
+    "network_transfer": {
+      "$ref": "#/$defs/network_transfer"
+    },
+    "gpu": {
+      "$ref": "#/$defs/gpu"
+    }
+  },
+  "$defs": {
+    "error": {
+      "type": "object",
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "type": "string"
+        }
+      },
+      "description": "計測に失敗したときは、値の代わりにこの形が入る"
+    },
+    "speed": {
+      "type": "object",
+      "required": [
+        "bytes",
+        "seconds",
+        "mbps"
+      ],
+      "properties": {
+        "bytes": {
+          "type": "integer"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "mbps": {
+          "type": "number",
+          "description": "メガビット毎秒 (10^6 bit/s)"
+        }
+      }
+    },
+    "random_io": {
+      "type": "object",
+      "required": [
+        "iops",
+        "p50_ms",
+        "p99_ms",
+        "operations"
+      ],
+      "properties": {
+        "iops": {
+          "type": "number"
+        },
+        "p50_ms": {
+          "type": "number"
+        },
+        "p99_ms": {
+          "type": "number"
+        },
+        "operations": {
+          "type": "integer"
+        }
+      }
+    },
+    "bench": {
+      "description": "bench.py --json の出力 (マシン、CPU、メモリ、ディスク、ネットワークの基本計測)",
+      "type": "object",
+      "required": [
+        "measured_at",
+        "hostname",
+        "machine",
+        "cpu",
+        "memory",
+        "network"
+      ],
+      "properties": {
+        "measured_at": {
+          "type": "string",
+          "description": "計測を始めた時刻 (計測対象のタイムゾーン)"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "object",
+          "required": [
+            "cpu_model",
+            "cpu_count",
+            "cpu_limit",
+            "usable_cpu_count",
+            "memory_gb",
+            "memory_limit_gb",
+            "virtualization",
+            "os",
+            "kernel",
+            "python",
+            "boot"
+          ],
+          "properties": {
+            "cpu_model": {
+              "type": "string"
+            },
+            "cpu_count": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "OS から見える論理コア数。コンテナではホスト全体の数になる"
+            },
+            "cpu_limit": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "コンテナに割り当てられた CPU (コア数ぶん)。cgroup の上限。上限がなければ null"
+            },
+            "usable_cpu_count": {
+              "type": "integer",
+              "description": "実際に使えるコア数 (CPU の割り当てと affinity から決める)。全コアの計測はこの数のスレッドで行う"
+            },
+            "memory_gb": {
+              "type": "number",
+              "description": "/proc/meminfo の MemTotal (GiB)。コンテナではホスト全体の量になる"
+            },
+            "memory_limit_gb": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "コンテナに割り当てられたメモリ (GiB)。cgroup の上限。上限がなければ null"
+            },
+            "virtualization": {
+              "type": "string",
+              "description": "systemd-detect-virt の値 (kvm、docker など)"
+            },
+            "os": {
+              "type": "string"
+            },
+            "kernel": {
+              "type": "string"
+            },
+            "python": {
+              "type": "string"
+            },
+            "boot": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "systemd-analyze の起動時間。取れないとき (コンテナなど) は null",
+              "properties": {
+                "total": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "cpu": {
+          "type": "object",
+          "required": [
+            "python_loop_seconds",
+            "threads",
+            "sha256_mb_per_second",
+            "sha256_all_cores_mb_per_second",
+            "sha256_scaling",
+            "zlib_mb_per_second",
+            "zlib_all_cores_mb_per_second",
+            "zlib_scaling",
+            "scaling",
+            "steal_percent"
+          ],
+          "properties": {
+            "python_loop_seconds": {
+              "type": "number",
+              "description": "Python のループ 1000 万回にかかった秒数 (1 コア)"
+            },
+            "threads": {
+              "type": "integer",
+              "description": "全コアの計測で使ったスレッド数 (= machine.usable_cpu_count)"
+            },
+            "sha256_mb_per_second": {
+              "type": "number",
+              "description": "SHA-256 の速度 (1 コア、MiB/s)。CPU の専用命令で決まる"
+            },
+            "sha256_all_cores_mb_per_second": {
+              "type": "number"
+            },
+            "sha256_scaling": {
+              "type": "number",
+              "description": "全コアの速度が 1 コアの何倍か"
+            },
+            "zlib_mb_per_second": {
+              "type": "number",
+              "description": "zlib 圧縮 (レベル 6) の速度 (1 コア、入力の MiB/s)。分岐とメモリ参照が多い処理"
+            },
+            "zlib_all_cores_mb_per_second": {
+              "type": "number"
+            },
+            "zlib_scaling": {
+              "type": "number"
+            },
+            "scaling": {
+              "type": "number",
+              "description": "sha256_scaling と同じ値"
+            },
+            "steal_percent": {
+              "type": "number",
+              "description": "CPU の計測全体の間に他の VM に取られた時間の割合。コンテナではホスト全体の値"
+            }
+          }
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "object",
+              "description": "メモリの帯域。値は 1 秒あたりに処理したバッファの大きさ (MiB/s)。コピーは読みと書きの両方が起きる",
+              "required": [
+                "megabytes_per_thread",
+                "threads",
+                "copy_mb_per_second",
+                "copy_all_cores_mb_per_second",
+                "fill_mb_per_second",
+                "fill_all_cores_mb_per_second"
+              ],
+              "properties": {
+                "megabytes_per_thread": {
+                  "type": "integer",
+                  "description": "スレッドごとのバッファの大きさ (MiB)"
+                },
+                "threads": {
+                  "type": "integer",
+                  "description": "全コアの計測で使ったスレッド数"
+                },
+                "copy_mb_per_second": {
+                  "type": "number",
+                  "description": "memmove、1 スレッド。5 回のうち最も速かった値"
+                },
+                "copy_all_cores_mb_per_second": {
+                  "type": "number",
+                  "description": "memmove、全スレッドの合計"
+                },
+                "fill_mb_per_second": {
+                  "type": "number",
+                  "description": "memset、1 スレッド。5 回のうち最も速かった値"
+                },
+                "fill_all_cores_mb_per_second": {
+                  "type": "number",
+                  "description": "memset、全スレッドの合計"
+                }
+              }
+            }
+          ]
+        },
+        "disk": {
+          "description": "--disk-mb 0 のときは無い",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "object",
+              "required": [
+                "directory",
+                "megabytes",
+                "mount",
+                "type",
+                "device",
+                "sequential_write_mb_per_second"
+              ],
+              "properties": {
+                "directory": {
+                  "type": "string"
+                },
+                "megabytes": {
+                  "type": "integer"
+                },
+                "mount": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "description": "ファイルシステムの種類 (ext4、overlay など)"
+                },
+                "device": {
+                  "type": "string"
+                },
+                "sequential_write_mb_per_second": {
+                  "type": "number",
+                  "description": "ページキャッシュを通して書き、fsync までの時間で測る"
+                },
+                "sequential_read_direct": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/throughput"
+                    }
+                  ],
+                  "description": "連続読み出し。O_DIRECT、1 MiB ずつ、1 本"
+                },
+                "sequential_read_direct_parallel": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/throughput"
+                    }
+                  ],
+                  "description": "連続読み出し。O_DIRECT、1 MiB ずつ、8 並列の合計"
+                },
+                "sequential_write_direct": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/throughput"
+                    }
+                  ],
+                  "description": "連続書き込み。O_DIRECT、1 MiB ずつ、1 本。最後の fsync まで"
+                },
+                "sequential_write_direct_parallel": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/throughput"
+                    }
+                  ],
+                  "description": "連続書き込み。O_DIRECT、1 MiB ずつ、8 並列の合計。最後の fsync まで"
+                },
+                "random_read": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/random_io"
+                    }
+                  ]
+                },
+                "random_read_parallel": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/random_io"
+                    }
+                  ]
+                },
+                "random_write": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/random_io"
+                    }
+                  ]
+                },
+                "random_write_parallel": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/error"
+                    },
+                    {
+                      "$ref": "#/$defs/random_io"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "network": {
+          "type": "object",
+          "required": [
+            "egress",
+            "latency",
+            "download",
+            "upload"
+          ],
+          "properties": {
+            "egress": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/error"
+                },
+                {
+                  "$ref": "#/$defs/egress"
+                }
+              ]
+            },
+            "latency": {
+              "type": "object",
+              "description": "キーはホスト名。値は 5 回の中央値 (ms)",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/error"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "dns",
+                      "tcp",
+                      "tls",
+                      "ttfb"
+                    ],
+                    "properties": {
+                      "dns": {
+                        "type": "number"
+                      },
+                      "tcp": {
+                        "type": "number"
+                      },
+                      "tls": {
+                        "type": "number"
+                      },
+                      "ttfb": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "download": {
+              "type": "object",
+              "description": "キーは計測先の名前。接続 1 本、1 回だけの計測",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/error"
+                  },
+                  {
+                    "$ref": "#/$defs/speed"
+                  }
+                ]
+              }
+            },
+            "upload": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/error"
+                  },
+                  {
+                    "$ref": "#/$defs/speed"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "properties": {
+        "loc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "通信の出口になっている国"
+        },
+        "colo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "最寄りの Cloudflare 拠点"
+        }
+      }
+    },
+    "transfer": {
+      "description": "転送速度の計測 1 回ぶん",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "connections",
+            "error"
+          ],
+          "properties": {
+            "connections": {
+              "type": "integer"
+            },
+            "error": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "connections",
+            "bytes",
+            "seconds",
+            "mbps"
+          ],
+          "properties": {
+            "connections": {
+              "type": "integer",
+              "description": "同時に張った接続の数"
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "seconds": {
+              "type": "number"
+            },
+            "mbps": {
+              "type": "number",
+              "description": "全接続の合計。メガビット毎秒 (10^6 bit/s)"
+            },
+            "errors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "途中で失敗した接続のエラー (最大 3 件)"
+            }
+          }
+        }
+      ]
+    },
+    "network_transfer": {
+      "description": "net_bench.py の出力 (転送速度を接続 1 本と 8 本で 3 ラウンド測ったもの)",
+      "type": "object",
+      "required": [
+        "egress",
+        "download",
+        "upload"
+      ],
+      "properties": {
+        "egress": {
+          "$ref": "#/$defs/egress"
+        },
+        "download": {
+          "type": "object",
+          "description": "キーは計測先の名前。値は計測した順 (ラウンドごとに接続 1 本、8 本の順)",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/transfer"
+            }
+          }
+        },
+        "upload": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/transfer"
+            }
+          }
+        }
+      }
+    },
+    "gpu": {
+      "description": "gpu_bench.py の出力 (GPU のメタ情報と、1 枚ずつ測った性能)",
+      "type": "object",
+      "required": [
+        "nvidia_smi",
+        "driver_cuda_version",
+        "torch",
+        "torch_cuda",
+        "cudnn",
+        "torchvision",
+        "gpu_count",
+        "gpus"
+      ],
+      "properties": {
+        "nvidia_smi": {
+          "type": "array",
+          "description": "GPU 1 枚ごとのメタ情報。キーは nvidia-smi --query-gpu の項目名、値は単位なしの文字列",
+          "items": {
+            "type": "object",
+            "required": [
+              "index",
+              "name",
+              "memory.total",
+              "driver_version"
+            ],
+            "properties": {
+              "index": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "memory.total": {
+                "type": "string",
+                "description": "MiB"
+              },
+              "driver_version": {
+                "type": "string"
+              },
+              "vbios_version": {
+                "type": "string"
+              },
+              "pci.bus_id": {
+                "type": "string"
+              },
+              "pcie.link.gen.max": {
+                "type": "string"
+              },
+              "pcie.link.gen.current": {
+                "type": "string",
+                "description": "VM では仮想の値が出ることがある"
+              },
+              "pcie.link.width.max": {
+                "type": "string"
+              },
+              "pcie.link.width.current": {
+                "type": "string"
+              },
+              "power.limit": {
+                "type": "string",
+                "description": "W"
+              },
+              "power.default_limit": {
+                "type": "string",
+                "description": "W"
+              },
+              "power.max_limit": {
+                "type": "string",
+                "description": "W"
+              },
+              "temperature.gpu": {
+                "type": "string",
+                "description": "計測前の温度 (℃)"
+              },
+              "compute_mode": {
+                "type": "string"
+              },
+              "persistence_mode": {
+                "type": "string"
+              },
+              "ecc.mode.current": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "driver_cuda_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "ドライバが対応する CUDA のバージョン (nvidia-smi のヘッダから)"
+        },
+        "torch": {
+          "type": "string"
+        },
+        "torch_cuda": {
+          "type": "string",
+          "description": "PyTorch が同梱する CUDA のバージョン"
+        },
+        "cudnn": {
+          "type": "integer"
+        },
+        "torchvision": {
+          "type": "string"
+        },
+        "gpu_count": {
+          "type": "integer"
+        },
+        "gpus": {
+          "type": "object",
+          "description": "キーは GPU の番号",
+          "additionalProperties": {
+            "$ref": "#/$defs/gpu_result"
+          }
+        }
+      }
+    },
+    "gpu_number": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ]
+    },
+    "gpu_result": {
+      "type": "object",
+      "required": [
+        "torch_name",
+        "compute_capability",
+        "total_memory_gb",
+        "multi_processor_count",
+        "during_load"
+      ],
+      "properties": {
+        "torch_name": {
+          "type": "string"
+        },
+        "compute_capability": {
+          "type": "string",
+          "description": "例: 12.0 (Blackwell)、9.0 (Hopper)"
+        },
+        "total_memory_gb": {
+          "type": "number",
+          "description": "GiB"
+        },
+        "multi_processor_count": {
+          "type": "integer",
+          "description": "SM の数"
+        },
+        "matmul_fp32_tflops": {
+          "$ref": "#/$defs/gpu_number",
+          "description": "8192×8192 の行列積。TF32 は切ってある"
+        },
+        "matmul_fp16_tflops": {
+          "$ref": "#/$defs/gpu_number"
+        },
+        "matmul_bf16_tflops": {
+          "$ref": "#/$defs/gpu_number"
+        },
+        "resnet50_train_bf16_images_per_second": {
+          "$ref": "#/$defs/gpu_number",
+          "description": "バッチ 128、合成データ、autocast (bf16)"
+        },
+        "resnet50_infer_fp16_images_per_second": {
+          "$ref": "#/$defs/gpu_number",
+          "description": "バッチ 256、合成データ"
+        },
+        "transformer_train_bf16_tokens_per_second": {
+          "$ref": "#/$defs/gpu_number",
+          "description": "12 層、幅 1024、16 ヘッド、長さ 1024、バッチ 16"
+        },
+        "transformer_infer_bf16_tokens_per_second": {
+          "$ref": "#/$defs/gpu_number"
+        },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "object",
+              "description": "4 GiB のコピー速度 (GiB/s)。3 回のうち最も速かった値",
+              "required": [
+                "gpu_to_gpu_same_device_gb_per_second",
+                "host_pinned_to_gpu_gb_per_second",
+                "gpu_to_host_pinned_gb_per_second"
+              ],
+              "properties": {
+                "gpu_to_gpu_same_device_gb_per_second": {
+                  "type": "number"
+                },
+                "host_pinned_to_gpu_gb_per_second": {
+                  "type": "number"
+                },
+                "gpu_to_host_pinned_gb_per_second": {
+                  "type": "number"
+                }
+              }
+            }
+          ]
+        },
+        "during_load": {
+          "type": "object",
+          "description": "この GPU の計測全体を通して 1 秒ごとに記録した値のまとめ。計測の合間も含む",
+          "properties": {
+            "power_w_mean": {
+              "type": "number"
+            },
+            "power_w_max": {
+              "type": "number"
+            },
+            "temperature_c_max": {
+              "type": "number"
+            },
+            "utilization_percent_mean": {
+              "type": "number"
+            },
+            "clock_mhz_min": {
+              "type": "number"
+            },
+            "clock_mhz_max": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "throughput": {
+      "type": "object",
+      "required": [
+        "mb_per_second",
+        "megabytes"
+      ],
+      "properties": {
+        "mb_per_second": {
+          "type": "number"
+        },
+        "megabytes": {
+          "type": "integer",
+          "description": "計測中に読み書きした量"
+        }
+      }
+    }
+  }
+}
